@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mergulho</title>
+<meta name="claude:search" content="Mergulho, jogo de 2 bits em quatro tons de verde. O jogador pega pérolas no fundo do mar, desvia de peixes e volta à superfície antes de ficar sem ar.">
+<style>
+html,body{margin:0;height:100%;background:#0f380f;color:#9bbc0f;font-family:monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;touch-action:none;user-select:none}
+canvas{width:min(94vw,82vh);height:min(94vw,82vh);image-rendering:pixelated;border:2px solid #9bbc0f}
+a{color:#9bbc0f}
+</style>
+</head>
+<body>
+<canvas id="c" width="128" height="128" aria-label="Jogo Mergulho"></canvas>
+<a href="index.html">voltar</a>
+<script>
+const x = document.getElementById('c').getContext('2d');
+const cv = x.canvas;
+// as 4 cores dos 2 bits: 0 mais escura, 3 mais clara
+const C = ['#0f380f','#306230','#8bac0f','#9bbc0f'];
+
+// fonte 3x5: cada dígito octal é uma linha
+const F = {A:'25755',B:'65656',C:'34443',D:'65556',E:'74647',F:'74644',G:'34553',H:'55755',I:'72227',J:'11152',K:'55655',L:'44447',M:'57755',N:'65555',O:'25552',P:'65644',Q:'25563',R:'65655',S:'34216',T:'72222',U:'55557',V:'55552',W:'55775',X:'55255',Y:'55222',Z:'71247',
+'0':'75557','1':'26227','2':'71747','3':'71717','4':'55711','5':'74717','6':'74757','7':'71111','8':'75757','9':'75717',':':'02020',' ':'00000'};
+// nos sprites, cada dígito é uma das 4 cores e ponto é transparente
+const SPR = {
+  eu: [['....000...','...03330..','0..03100..','00.022220.','.00222220.','00..2222..','0...0..0..','....00.00.'],
+       ['....000...','...03330..','...03100..','00.022220.','000222220.','....2222..','.....00...','....00.00.']],
+  peixe: [['0...0000..','00.022220.','0202222302','0222222202','00.011110.','0...0000..'],
+          ['....0000..','00.022220.','0202222302','0222222202','00.011110.','....0000..']],
+  perola: [['.000.','03320','03220','02210','.000.']]
+};
+
+let estado = 'titulo', p, ar, sacola, pontos, peixes, perolas, t = 0, trava = 0, recorde = 0, invul;
+try { recorde = +localStorage.getItem('mergulho') || 0; } catch (e) {}
+const MAR = 24;
+
+function px(a, b, w = 1, h = 1, c = 0) { x.fillStyle = C[c]; x.fillRect(a | 0, b | 0, w, h); }
+function texto(s, cx, y, e = 1, c = 3, fundo = 0) {
+  const w = s.length * 4 * e - e, ini = (cx - w / 2) | 0;
+  if (fundo !== null) px(ini - 2, y - 2, w + 4, 5 * e + 4, fundo);
+  [...s].forEach((ch, i) => [...F[ch]].forEach((linha, j) => {
+    for (let k = 0; k < 3; k++) if (+linha & (4 >> k)) px(ini + (i * 4 + k) * e, y + j * e, e, e, c);
+  }));
+}
+function sprite(m, cx, cy, vira) {
+  const w = m[0].length, ox = Math.round(cx - w / 2), oy = Math.round(cy - m.length / 2);
+  m.forEach((l, j) => [...l].forEach((ch, i) => { if (ch !== '.') px(ox + (vira ? w - 1 - i : i), oy + j, 1, 1, +ch); }));
+}
+const novaPerola = () => ({ x: 8 + Math.random() * 112, y: 50 + Math.random() * 66 });
+function novoPeixe(i) {
+  const dir = Math.random() < .5 ? -1 : 1;
+  return { x: dir > 0 ? -10 - Math.random() * 60 : 138 + Math.random() * 60, y: 40 + (i * 23) % 76, dir, v: .3 + Math.random() * .35 };
+}
+function comeca() {
+  p = { x: 64, y: MAR, vira: false }; ar = 100; sacola = 0; pontos = 0; invul = 0;
+  peixes = [0, 1, 2].map(novoPeixe); perolas = [0, 1, 2, 3].map(novaPerola); estado = 'jogo';
+}
+
+const teclas = {};
+let dedo = null;
+addEventListener('keydown', e => {
+  if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+  teclas[e.key.toLowerCase()] = true;
+  if ((e.key === ' ' || e.key === 'Enter') && estado !== 'jogo' && t > trava) comeca();
+});
+addEventListener('keyup', e => teclas[e.key.toLowerCase()] = false);
+addEventListener('blur', () => { for (const k in teclas) teclas[k] = false; dedo = null; });
+function toque(e) {
+  const r = cv.getBoundingClientRect();
+  dedo = { x: (e.clientX - r.left) * 128 / r.width, y: (e.clientY - r.top) * 128 / r.height };
+}
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId); toque(e);
+  if (estado !== 'jogo' && t > trava) comeca();
+});
+cv.addEventListener('pointermove', e => { if (dedo) toque(e); });
+addEventListener('pointerup', () => dedo = null);
+addEventListener('pointercancel', () => dedo = null);
+
+function atualiza() {
+  t++;
+  if (estado !== 'jogo') return;
+  let dx = !!(teclas.arrowright || teclas.d) - !!(teclas.arrowleft || teclas.a);
+  let dy = !!(teclas.arrowdown || teclas.s) - !!(teclas.arrowup || teclas.w);
+  if (dedo && !dx && !dy) {
+    const a = dedo.x - p.x, b = dedo.y - p.y;
+    if (Math.hypot(a, b) > 3) { dx = a; dy = b; }
+  }
+  const n = Math.hypot(dx, dy) || 1;
+  const v = Math.max(.55, 1 - sacola * .07); // pérolas pesam
+  p.x = Math.max(5, Math.min(123, p.x + dx / n * v));
+  p.y = Math.max(MAR, Math.min(121, p.y + dy / n * v));
+  if (dx) p.vira = dx < 0;
+  if (invul) invul--;
+
+  if (p.y <= MAR + 2) { // na superfície: respira e guarda as pérolas
+    ar = Math.min(100, ar + 1.2);
+    pontos += sacola * sacola; sacola = 0;
+    while (peixes.length < Math.min(6, 3 + (pontos / 12 | 0))) peixes.push(novoPeixe(peixes.length));
+  } else ar -= .11;
+
+  perolas.forEach(q => {
+    if (Math.hypot(p.x - q.x, p.y - q.y) < 7) { sacola++; Object.assign(q, novaPerola()); }
+  });
+  peixes.forEach((f, i) => {
+    f.x += f.dir * f.v;
+    if (f.x * f.dir > (f.dir > 0 ? 140 : 12)) Object.assign(f, novoPeixe(i));
+    if (!invul && Math.abs(p.x - f.x) < 8 && Math.abs(p.y - f.y) < 6) { ar -= 22; sacola = 0; invul = 60; }
+  });
+  if (ar <= 0) {
+    ar = 0; estado = 'fim'; trava = t + 45;
+    if (pontos > recorde) { recorde = pontos; try { localStorage.setItem('mergulho', recorde); } catch (e) {} }
+  }
+}
+
+function desenha() {
+  const q = (t >> 4) & 1;
+  px(0, 0, 128, MAR, 3);                 // céu
+  px(0, MAR, 128, 40, 2);                // água rasa
+  px(0, MAR + 40, 128, 36, 1);           // meio
+  px(0, MAR + 76, 128, 28, 0);           // fundo
+  for (let i = 0; i < 128; i += 2) {     // pontilhado entre as faixas e ondas
+    px(i, MAR + 39, 1, 1, 1); px(i + 1, MAR + 40, 1, 1, 2);
+    px(i, MAR + 75, 1, 1, 0); px(i + 1, MAR + 76, 1, 1, 1);
+    px(i, MAR + ((i + (t >> 3)) % 8 < 4), 2, 1, 1);
+  }
+  for (let i = 0; i < 128; i++) { const h = 3 + Math.round(Math.sin(i / 9) * 2); px(i, 128 - h, 1, h, 1); }
+
+  if (estado === 'titulo') {
+    texto('MERGULHO', 64, 9, 2, 0, null);
+    sprite(SPR.eu[q], 46, 40); sprite(SPR.peixe[q], 86, 42, true); sprite(SPR.perola[0], 64, 52);
+    texto('PEGUE AS PEROLAS', 64, 64);
+    texto('SUBA PARA GUARDAR', 64, 74);
+    texto('CUIDADO COM O AR', 64, 84);
+    texto('SETAS WASD OU TOQUE', 64, 98);
+    if ((t >> 5) & 1) texto('ENTER OU TOQUE', 64, 114);
+    return;
+  }
+  perolas.forEach(o => sprite(SPR.perola[0], o.x, o.y));
+  peixes.forEach(f => sprite(SPR.peixe[q], f.x, f.y, f.dir < 0));
+  if (!invul || (t >> 2) & 1) sprite(SPR.eu[(t >> 3) & 1], p.x, p.y, p.vira);
+
+  texto('PONTOS:' + pontos, 24, 3, 1, 0, null);
+  texto('MAX:' + recorde, 108, 3, 1, 0, null);
+  texto('AR', 8, 12, 1, 0, null);
+  px(15, 11, 54, 7, 0); px(16, 12, 52, 5, 3);
+  if (ar > 25 || (t >> 3) & 1) px(17, 13, ar / 2, 3, 1);
+  texto('SACOLA:' + sacola, 103, 12, 1, 0, null);
+
+  if (estado === 'fim') {
+    texto('SEM AR', 64, 46, 3);
+    texto('PONTOS: ' + pontos, 64, 70);
+    if (t > trava) texto('ENTER OU TOQUE', 64, 84);
+  }
+}
+
+let antes = performance.now(), sobra = 0;
+function loop(agora) {
+  sobra += Math.min(agora - antes, 100); antes = agora;
+  while (sobra >= 1000 / 60) { atualiza(); sobra -= 1000 / 60; }
+  desenha();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
