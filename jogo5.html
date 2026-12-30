@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pôr do Sol</title>
+<meta name="claude:search" content="Pôr do Sol, jogo de corrida de 5 bits em 32 cores com visão atrás do carro. O jogador desvia do trânsito e alcança os pontos de controle antes que o tempo acabe.">
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#ffb45c;font-family:monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:8px 0;min-height:100vh;box-sizing:border-box;user-select:none}
+canvas{width:min(94vw,74vh);height:min(94vw,74vh);image-rendering:pixelated;border:2px solid #ffb45c;touch-action:none}
+a{color:#ffb45c}
+.botoes{display:flex;gap:12px;touch-action:none}
+.botoes button{font:22px monospace;width:76px;height:56px;background:#000;color:#ffb45c;border:2px solid #ffb45c;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="128" height="128" aria-label="Jogo Pôr do Sol"></canvas>
+<div class="botoes">
+<button data-k="arrowleft" aria-label="Esquerda">&larr;</button>
+<button data-k="arrowdown" aria-label="Frear">FREIO</button>
+<button data-k="arrowright" aria-label="Direita">&rarr;</button>
+</div>
+<a href="index.html">voltar</a>
+<script>
+const x = document.getElementById('c').getContext('2d');
+const cv = x.canvas;
+// 5 bits = 32 cores
+const C = [
+  '#000000','#ffffff','#1b1240','#33175c','#55206e','#7f2a73','#ad3a6c','#d65460', // 0-7  céu
+  '#f27a55','#ffa552','#ffcf5c','#fff08a',                                         // 8-11 sol
+  '#241a4a','#3b2a63','#16324a','#1f5560',                                         // 12-15 montanhas
+  '#1e5b3a','#2d7a3f','#54a043','#9ccc4e',                                         // 16-19 mato
+  '#3a3a4c','#47475c','#8a8aa0','#c9c9d8',                                         // 20-23 asfalto
+  '#8c1c2b','#e0323c','#1d4fa8','#3f8ee8',                                         // 24-27 carros
+  '#5a3420','#8b5a2b','#59d5e0','#ff7fb0'                                          // 28-31 tronco, vidro, detalhe
+];
+
+// fonte 3x5: cada dígito octal é uma linha
+const F = {A:'25755',B:'65656',C:'34443',D:'65556',E:'74647',F:'74644',G:'34553',H:'55755',I:'72227',J:'11152',K:'55655',L:'44447',M:'57755',N:'65555',O:'25552',P:'65644',Q:'25563',R:'65655',S:'34216',T:'72222',U:'55557',V:'55552',W:'55775',X:'55255',Y:'55222',Z:'71247',
+'0':'75557','1':'26227','2':'71747','3':'71717','4':'55711','5':'74717','6':'74757','7':'71111','8':'75757','9':'75717',':':'02020',' ':'00000'};
+// cada caractere é uma cor em base 32 (0-9, a-v) e ponto é transparente
+const SPR = {
+  carro: ['....pppppppp....','...puuuuuuuup...','..puuuuuuuuuup..','..pppppppppppp..','.pppppppppppppp.','pbbppppppppppbbp','pppppp1111pppppp','oooooooooooooooo','.000........000.','.000........000.'],
+  outro: ['....qqqqqqqq....','...quuuuuuuuq...','..quuuuuuuuuuq..','..qqqqqqqqqqqq..','.qqqqqqqqqqqqqq.','qppqqqqqqqqqqppq','qqqqqqmmmmqqqqqq','qqqqqqqqqqqqqqqq','.000........000.','.000........000.'],
+  palmeira: ['..ii....ii..','.ijji..ijji.','iihjjiijjhii','i..hiiiih..i','..iihsshii..','.ih..ss..hi.','.h...ss...h.','.....st.....','....st......','....st......','....st......','...sst......']
+};
+
+let estado = 'titulo', pos, vel, dist, tempo, curva, alvo, carros, proximo, trechos, batida, t = 0, trava = 0, recorde = 0;
+try { recorde = +localStorage.getItem('pordosol') || 0; } catch (e) {}
+
+function px(a, b, w = 1, h = 1, c = 0) { x.fillStyle = C[c]; x.fillRect(a | 0, b | 0, w, h); }
+function texto(s, cx, y, e = 1, c = 1) {
+  const w = s.length * 4 * e - e, ini = (cx - w / 2) | 0;
+  px(ini - 2, y - 2, w + 4, 5 * e + 4, 2);
+  [...s].forEach((ch, i) => [...F[ch]].forEach((linha, j) => {
+    for (let k = 0; k < 3; k++) if (+linha & (4 >> k)) px(ini + (i * 4 + k) * e, y + j * e, e, e, c);
+  }));
+}
+// desenha com a base em (cx, base), ampliado sem suavização
+function sprite(m, cx, base, esc) {
+  const w = m[0].length, h = m.length, ox = cx - w * esc / 2, oy = base - h * esc;
+  m.forEach((l, j) => [...l].forEach((ch, i) => {
+    if (ch === '.') return;
+    const a = Math.round(ox + i * esc), b = Math.round(oy + j * esc);
+    const lw = Math.round(ox + (i + 1) * esc) - a, lh = Math.round(oy + (j + 1) * esc) - b;
+    if (lw && lh) px(a, b, lw, lh, parseInt(ch, 32));
+  }));
+}
+
+const HOR = 56, PERTO = 2.3, FAIXAS = [-.62, 0, .62];
+function comeca() {
+  pos = 0; vel = 0; dist = 0; tempo = 30 * 60; curva = 0; alvo = 0; batida = 0; proximo = 600; trechos = 0;
+  carros = [30, 55, 80].map(z => ({z, faixa: FAIXAS[Math.random() * 3 | 0]}));
+  estado = 'jogo';
+}
+const teclas = {};
+const tentaComecar = () => { if (estado !== 'jogo' && t > trava) comeca(); };
+addEventListener('keydown', e => {
+  if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+  teclas[e.key.toLowerCase()] = true;
+  if (e.key === ' ' || e.key === 'Enter') tentaComecar();
+});
+addEventListener('keyup', e => teclas[e.key.toLowerCase()] = false);
+addEventListener('blur', () => { for (const k in teclas) teclas[k] = false; });
+cv.addEventListener('pointerdown', tentaComecar);
+document.querySelectorAll('.botoes button').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); teclas[k] = true; tentaComecar(); });
+  for (const fim of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(fim, () => teclas[k] = false);
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+function atualiza() {
+  t++;
+  if (estado !== 'jogo') return;
+  const dx = !!(teclas.arrowright || teclas.d) - !!(teclas.arrowleft || teclas.a);
+  const freio = !!(teclas.arrowdown || teclas.s);
+  const fora = Math.abs(pos) > 1;
+  const maxima = fora ? .25 : .7;
+  if (freio) vel = Math.max(0, vel - .015);
+  else if (vel < maxima) vel = Math.min(maxima, vel + .004);
+  else vel = Math.max(maxima, vel - .012);
+  if (t % 200 === 0) alvo = [-1, -.5, 0, .5, 1][Math.random() * 5 | 0];
+  curva += Math.sign(alvo - curva) * Math.min(.008, Math.abs(alvo - curva));
+  pos += dx * .03 * Math.min(1, vel * 3) - curva * vel * .022; // a curva joga para fora
+  pos = Math.max(-1.6, Math.min(1.6, pos));
+  dist += vel;
+  if (batida) batida--;
+  carros.forEach(c => {
+    const antesZ = c.z;
+    c.z -= vel - .22; // os outros também andam
+    if (antesZ > PERTO && c.z <= PERTO && !batida && Math.abs(c.faixa - pos) < .42) { vel = .08; batida = 70; c.z = PERTO + 6; }
+    if (c.z < -1 || c.z > 130) { c.z = 70 + Math.random() * 40; c.faixa = FAIXAS[Math.random() * 3 | 0]; }
+  });
+  if (dist >= proximo) { proximo += 600; tempo += Math.max(11, 15 - trechos * .5) * 60; trechos++; }
+  if (--tempo <= 0) {
+    tempo = 0; estado = 'fim'; trava = t + 45;
+    if ((dist | 0) > recorde) { recorde = dist | 0; try { localStorage.setItem('pordosol', recorde); } catch (e) {} }
+  }
+}
+
+const prof = z => 8 / (8 + z);                 // 1 = colado na tela, 0 = horizonte
+const centro = d => 64 + curva * (1 - d) * (1 - d) * 70 - (estado === 'titulo' ? 0 : pos) * 60 * d;
+
+function cenario(andado) {
+  [2,3,4,5,6,7,8,9].forEach((c, i) => px(0, i * 7, 128, 7, c));
+  for (let i = 1; i < 8; i++) for (let a = i % 2; a < 128; a += 2) px(a, i * 7, 1, 1, i + 1); // pontilhado
+  for (let j = -18; j <= 0; j++) { const w = Math.sqrt(324 - j * j) | 0; if (j > -8 && j % 3 === 0) continue; px(64 - w, HOR + j, w * 2, 1, j < -11 ? 11 : 10); }
+  const giro = estado === 'titulo' ? 0 : curva * 12;
+  for (let i = 0; i < 128; i++) {
+    const a = Math.round(8 + 6 * Math.sin((i + giro) / 11) + 3 * Math.sin((i + giro) / 5));
+    const b = Math.round(4 + 3 * Math.sin((i - giro) / 7 + 2));
+    if (Math.abs(i - 64) > 20) { px(i, HOR - a, 1, a, 12); px(i, HOR - a, 1, 1, 13); }
+    px(i, HOR - b, 1, b, 14); px(i, HOR - b, 1, 1, 15);
+  }
+  for (let y = HOR; y < 128; y++) {
+    const d = (y - HOR + 1) / 72, z = 8 / d - 8, faixa = ((z + andado) / 4 | 0) & 1;
+    const meio = centro(d), m = 3 + 60 * d;
+    px(0, y, 128, 1, d < .08 ? 16 : faixa ? 17 : 18);
+    px(meio - m - m * .14, y, Math.ceil(m * 2.28), 1, faixa ? 25 : 1);   // zebra
+    px(meio - m, y, Math.ceil(m * 2), 1, faixa ? 20 : 21);
+    if (faixa) for (const l of [-.33, .33]) px(meio + m * l, y, Math.max(1, m / 30 | 0), 1, 23);
+  }
+}
+
+function desenha() {
+  const andado = estado === 'titulo' ? t * .3 : dist;
+  if (estado === 'titulo') curva = 0;
+  cenario(andado);
+  // palmeiras e carros, do mais distante ao mais próximo
+  const coisas = [];
+  for (let i = 8; i >= 0; i--) {
+    const z = i * 10 - (andado % 10);
+    if (z > 0) for (const lado of [-1.55, 1.55]) coisas.push({z, m: SPR.palmeira, l: lado, e: 3});
+  }
+  if (estado !== 'titulo') carros.forEach(c => coisas.push({z: c.z, m: SPR.outro, l: c.faixa, e: 2.3}));
+  coisas.sort((a, b) => b.z - a.z).forEach(o => {
+    const d = prof(o.z);
+    sprite(o.m, centro(d) + o.l * 60 * d, HOR + 72 * d, o.e * d);
+  });
+
+  if (estado === 'titulo') {
+    texto('POR DO SOL', 64, 10, 2, 11);
+    texto('DESVIE DOS CARROS', 64, 66, 1, 30);
+    texto('CHEGUE AOS POSTOS', 64, 76, 1, 19);
+    texto('SETAS OU BOTOES', 64, 90);
+    if ((t >> 5) & 1) texto('ENTER OU TOQUE', 64, 108, 1, 10);
+    return;
+  }
+  if (!batida || (t >> 2) & 1) sprite(SPR.carro, 64, 122, 1.75);
+  texto('KMH ' + Math.round(vel * 300), 22, 3);
+  texto('TEMPO ' + Math.ceil(tempo / 60), 104, 3, 1, tempo < 600 ? 25 : 11);
+  texto('METROS ' + (dist | 0), 64, 12, 1, 30);
+  if (estado === 'jogo' && trechos && proximo - dist > 520) texto('MAIS TEMPO', 64, 30, 1, 19);
+  if (estado === 'fim') {
+    texto('FIM', 64, 32, 4, 25);
+    texto('METROS ' + (dist | 0), 64, 62, 1, 11);
+    texto('MAX ' + recorde, 64, 72, 1, 30);
+    if (t > trava) texto('ENTER OU TOQUE', 64, 86);
+  }
+}
+
+let antes = performance.now(), sobra = 0;
+function loop(agora) {
+  sobra += Math.min(agora - antes, 100); antes = agora;
+  while (sobra >= 1000 / 60) { atualiza(); sobra -= 1000 / 60; }
+  desenha();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

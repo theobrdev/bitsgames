@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cristais</title>
+<meta name="claude:search" content="Cristais, quebra-cabeça de 6 bits em 64 cores. O jogador troca cristais vizinhos para juntar três ou mais iguais antes que as jogadas acabem.">
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#aaf;font-family:monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:8px 0;min-height:100vh;box-sizing:border-box;user-select:none}
+canvas{width:min(94vw,74vh);height:min(94vw,74vh);image-rendering:pixelated;border:2px solid #aaf;touch-action:none}
+a{color:#aaf}
+.botoes{display:flex;gap:12px;touch-action:none}
+.botoes button{font:22px monospace;width:76px;height:56px;background:#000;color:#aaf;border:2px solid #aaf;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="128" height="128" aria-label="Jogo Cristais"></canvas>
+<a href="index.html">voltar</a>
+<script>
+const x = document.getElementById('c').getContext('2d');
+const cv = x.canvas;
+// 6 bits = 64 cores: 2 bits de vermelho, 2 de verde e 2 de azul
+const C = Array.from({length: 64}, (_, i) => `rgb(${(i >> 4) * 85},${(i >> 2 & 3) * 85},${(i & 3) * 85})`);
+const cor = s => +s[0] * 16 + +s[1] * 4 + +s[2]; // '320' = vermelho 3, verde 2, azul 0
+
+// fonte 3x5: cada dígito octal é uma linha
+const F = {A:'25755',B:'65656',C:'34443',D:'65556',E:'74647',F:'74644',G:'34553',H:'55755',I:'72227',J:'11152',K:'55655',L:'44447',M:'57755',N:'65555',O:'25552',P:'65644',Q:'25563',R:'65655',S:'34216',T:'72222',U:'55557',V:'55552',W:'55775',X:'55255',Y:'55222',Z:'71247',
+'0':'75557','1':'26227','2':'71747','3':'71717','4':'55711','5':'74717','6':'74757','7':'71111','8':'75757','9':'75717',':':'02020',' ':'00000'};
+const N = 7, T = 16, OX = 8, OY = 15;
+// cada cristal: formato + tons claro, médio e escuro
+const TIPOS = [
+  {tons: ['322','300','100'], f: (a, b) => a * a + b * b <= 42},                       // rubi redondo
+  {tons: ['232','030','010'], f: (a, b) => Math.abs(a) <= 5.5 && Math.abs(b) <= 5.5 && Math.abs(a) + Math.abs(b) <= 9}, // esmeralda
+  {tons: ['223','013','002'], f: (a, b) => Math.abs(a) + Math.abs(b) <= 7.5},          // safira
+  {tons: ['333','330','210'], f: (a, b) => b >= -6 && b <= 5 && Math.abs(a) <= (b + 7) * .56}, // topázio
+  {tons: ['323','203','102'], f: (a, b) => Math.abs(b) <= 5.5 && Math.abs(a) <= 7.5 - Math.abs(b) * .55}, // ametista
+  {tons: ['333','133','012'], f: (a, b) => Math.sqrt(Math.abs(a)) + Math.sqrt(Math.abs(b)) <= 3.7} // estrela
+];
+
+let estado = 'titulo', g, sel = null, cursor = {c: 3, l: 3}, pontos, jogadas, fase = 'livre', espera = 0, troca = null,
+    cadeia = 0, somem = new Set(), queda, t = 0, trava = 0, recorde = 0, teclado = false;
+try { recorde = +localStorage.getItem('cristais') || 0; } catch (e) {}
+
+function px(a, b, w = 1, h = 1, c = 0) { x.fillStyle = C[c]; x.fillRect(a | 0, b | 0, w, h); }
+function texto(s, cx, y, e = 1, c = 63) {
+  const w = s.length * 4 * e - e, ini = (cx - w / 2) | 0;
+  px(ini - 2, y - 2, w + 4, 5 * e + 4, 1);
+  [...s].forEach((ch, i) => [...F[ch]].forEach((linha, j) => {
+    for (let k = 0; k < 3; k++) if (+linha & (4 >> k)) px(ini + (i * 4 + k) * e, y + j * e, e, e, c);
+  }));
+}
+function cristal(tipo, cx, cy) {
+  const {f, tons} = TIPOS[tipo], [cl, me, es] = tons.map(cor);
+  for (let j = -8; j < 8; j++) for (let i = -8; i < 8; i++) {
+    const a = i + .5, b = j + .5;
+    if (!f(a, b)) continue;
+    const borda = !f(a + 1, b) || !f(a - 1, b) || !f(a, b + 1) || !f(a, b - 1);
+    px(cx + i, cy + j, 1, 1, borda ? es : a + b < -3 ? cl : me);
+  }
+  px(cx - 2, cy - 3, 2, 1, 63); px(cx - 2, cy - 2, 1, 1, 63);
+}
+
+const sorte = () => Math.random() * TIPOS.length | 0;
+function combinacoes() {
+  const achou = new Set(); let longas = 0;
+  for (const deitada of [true, false]) for (let i = 0; i < N; i++) {
+    const em = k => deitada ? i * N + k : k * N + i;
+    for (let k = 0, ini = 0; k <= N; k++) if (k === N || g[em(k)] !== g[em(ini)]) {
+      if (k - ini >= 3) { for (let q = ini; q < k; q++) achou.add(em(q)); if (k - ini >= 4) longas++; }
+      ini = k;
+    }
+  }
+  return {achou, longas};
+}
+const permuta = (a, b) => { [g[a], g[b]] = [g[b], g[a]]; };
+function jogadaPossivel() {
+  for (let i = 0; i < N * N; i++) for (const j of [i % N < N - 1 ? i + 1 : -1, i + N < N * N ? i + N : -1]) {
+    if (j < 0) continue;
+    permuta(i, j); const ok = combinacoes().achou.size > 0; permuta(i, j);
+    if (ok) return [i, j];
+  }
+  return null;
+}
+function embaralha() {
+  do g = Array.from({length: N * N}, sorte); while (combinacoes().achou.size || !jogadaPossivel());
+}
+function comeca() {
+  embaralha(); pontos = 0; jogadas = 20; sel = null; fase = 'livre'; queda = Array(N * N).fill(0); somem = new Set(); estado = 'jogo';
+}
+
+function escolhe(c, l) {
+  if (estado !== 'jogo' || fase !== 'livre') return;
+  const i = l * N + c;
+  if (sel === null) { sel = i; return; }
+  const vizinho = Math.abs(sel % N - c) + Math.abs((sel / N | 0) - l) === 1;
+  if (!vizinho) { sel = sel === i ? null : i; return; }
+  troca = [sel, i]; sel = null; permuta(...troca); fase = 'troca'; espera = 12; cadeia = 0;
+}
+const tentaComecar = () => { if (estado !== 'jogo' && t > trava) { comeca(); return true; } return false; };
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k.startsWith('arrow') || k === ' ') e.preventDefault();
+  if ((k === ' ' || k === 'enter') && !tentaComecar()) escolhe(cursor.c, cursor.l);
+  teclado = true;
+  const dc = (k === 'arrowright' || k === 'd') - (k === 'arrowleft' || k === 'a');
+  const dl = (k === 'arrowdown' || k === 's') - (k === 'arrowup' || k === 'w');
+  cursor.c = (cursor.c + dc + N) % N; cursor.l = (cursor.l + dl + N) % N;
+});
+let inicio = null;
+function casa(e) {
+  const r = cv.getBoundingClientRect();
+  const c = Math.floor(((e.clientX - r.left) * 128 / r.width - OX) / T), l = Math.floor(((e.clientY - r.top) * 128 / r.height - OY) / T);
+  return c >= 0 && c < N && l >= 0 && l < N ? {c, l} : null;
+}
+// vale tocar nos dois cristais ou arrastar um até o vizinho
+cv.addEventListener('pointerdown', e => {
+  teclado = false;
+  if (tentaComecar()) return;
+  inicio = casa(e);
+  if (inicio) { cv.setPointerCapture(e.pointerId); escolhe(inicio.c, inicio.l); }
+});
+cv.addEventListener('pointermove', e => {
+  if (!inicio || sel === null) return;
+  const q = casa(e);
+  if (q && Math.abs(q.c - inicio.c) + Math.abs(q.l - inicio.l) === 1) { escolhe(q.c, q.l); inicio = null; }
+});
+addEventListener('pointerup', () => inicio = null);
+addEventListener('pointercancel', () => inicio = null);
+
+function marca() {
+  const {achou, longas} = combinacoes();
+  if (!achou.size) return false;
+  somem = achou; cadeia++; pontos += achou.size * 10 * cadeia; jogadas += longas; fase = 'some'; espera = 18;
+  return true;
+}
+function derruba() {
+  for (let c = 0; c < N; c++) {
+    let destino = N - 1;
+    for (let l = N - 1; l >= 0; l--) if (!somem.has(l * N + c)) { g[destino * N + c] = g[l * N + c]; queda[destino * N + c] = (destino - l) * T; destino--; }
+    const novos = destino + 1;
+    for (; destino >= 0; destino--) { g[destino * N + c] = sorte(); queda[destino * N + c] = novos * T; }
+  }
+  somem = new Set(); fase = 'cai';
+}
+function atualiza() {
+  t++;
+  if (estado !== 'jogo') return;
+  if (fase === 'troca' && --espera <= 0) {
+    jogadas--;
+    if (!marca()) { jogadas++; permuta(...troca); fase = 'livre'; }
+  } else if (fase === 'some' && --espera <= 0) derruba();
+  else if (fase === 'cai') {
+    queda = queda.map(q => Math.max(0, q - 3));
+    if (queda.every(q => !q) && !marca()) {
+      fase = 'livre';
+      if (jogadas <= 0) {
+        estado = 'fim'; trava = t + 45;
+        if (pontos > recorde) { recorde = pontos; try { localStorage.setItem('cristais', recorde); } catch (e) {} }
+      } else if (!jogadaPossivel()) embaralha();
+    }
+  }
+}
+
+function desenha() {
+  const faixas = ['000','001','101','102','103','113'].map(cor);
+  faixas.forEach((c, i) => {
+    px(0, i * 22, 128, 22, c);
+    if (i) for (let a = 0; a < 128; a += 2) { px(a, i * 22, 1, 1, faixas[i - 1]); px(a + 1, i * 22 + 1, 1, 1, faixas[i - 1]); }
+  });
+  if (estado === 'titulo') {
+    texto('CRISTAIS', 64, 18, 3, cor('133'));
+    TIPOS.forEach((_, i) => cristal(i, 17 + i * 19, 50 + Math.round(Math.sin(t / 20 + i) * 3)));
+    texto('TROQUE VIZINHOS', 64, 68, 1, cor('330'));
+    texto('JUNTE 3 OU MAIS', 64, 78, 1, cor('232'));
+    texto('4 DAO UMA JOGADA', 64, 88, 1, cor('323'));
+    if ((t >> 5) & 1) texto('ENTER OU TOQUE', 64, 108);
+    return;
+  }
+  for (let l = 0; l < N; l++) for (let c = 0; c < N; c++) px(OX + c * T, OY + l * T, T, T, (l + c) % 2 ? 1 : 0);
+  x.save(); x.beginPath(); x.rect(OX, OY, N * T, N * T); x.clip();
+  g.forEach((tipo, i) => {
+    let a = OX + (i % N) * T + 8, b = OY + (i / N | 0) * T + 8 - queda[i];
+    if (fase === 'troca' && troca.includes(i)) {
+      const o = troca[0] === i ? troca[1] : troca[0], f = Math.max(0, espera) / 12;
+      a += ((o % N) - (i % N)) * T * f; b += ((o / N | 0) - (i / N | 0)) * T * f;
+    }
+    if (!somem.has(i)) cristal(tipo, a | 0, b | 0);
+    else if ((espera >> 2) & 1) cristal(tipo, a, b);
+    else for (let k = 0; k < 8; k++) { const r = (18 - espera) / 2 + 2; px(a + Math.cos(k * .785) * r, b + Math.sin(k * .785) * r, 1, 1, 63); }
+  });
+  x.restore();
+  const moldura = (i, c) => {
+    const a = OX + (i % N) * T, b = OY + (i / N | 0) * T;
+    px(a, b, T, 1, c); px(a, b + T - 1, T, 1, c); px(a, b, 1, T, c); px(a + T - 1, b, 1, T, c);
+  };
+  if (teclado) moldura(cursor.l * N + cursor.c, cor('133'));
+  if (sel !== null) moldura(sel, (t >> 3) & 1 ? 63 : cor('330'));
+
+  texto('PONTOS ' + pontos, 36, 5);
+  texto('JOGADAS ' + jogadas, 98, 5, 1, jogadas <= 3 ? cor('311') : cor('330'));
+  if (cadeia > 1 && fase !== 'livre') texto('COMBO X' + cadeia, 64, 60, 2, cor('330'));
+  if (estado === 'fim') {
+    texto('FIM', 64, 34, 4, cor('311'));
+    texto('PONTOS ' + pontos, 64, 68, 1, cor('330'));
+    texto('MAX ' + recorde, 64, 78, 1, cor('133'));
+    if (t > trava) texto('ENTER OU TOQUE', 64, 94);
+  }
+}
+
+let antes = performance.now(), sobra = 0;
+function loop(agora) {
+  sobra += Math.min(agora - antes, 100); antes = agora;
+  while (sobra >= 1000 / 60) { atualiza(); sobra -= 1000 / 60; }
+  desenha();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masmorra</title>
+<meta name="claude:search" content="Masmorra, jogo de aventura de 8 bits em 256 cores. O jogador luta com uma espada por cinco andares e enfrenta um dragão no último.">
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#fc6;font-family:monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:8px 0;min-height:100vh;box-sizing:border-box;user-select:none}
+canvas{width:min(94vw,68vh);height:min(94vw,68vh);image-rendering:pixelated;border:2px solid #fc6;touch-action:none}
+a{color:#fc6}
+.botoes{display:flex;gap:12px;touch-action:none}
+.botoes button{font:22px monospace;width:76px;height:56px;background:#000;color:#fc6;border:2px solid #fc6;touch-action:none}
+.botoes{gap:6px;flex-wrap:wrap;justify-content:center}.botoes button{width:56px;height:52px}.botoes .ataque{width:96px}
+</style>
+</head>
+<body>
+<canvas id="c" width="128" height="128" aria-label="Jogo Masmorra"></canvas>
+<div class="botoes">
+<button data-k="arrowleft" aria-label="Esquerda">&larr;</button>
+<button data-k="arrowup" aria-label="Cima">&uarr;</button>
+<button data-k="arrowdown" aria-label="Baixo">&darr;</button>
+<button data-k="arrowright" aria-label="Direita">&rarr;</button>
+<button data-k=" " class="ataque" aria-label="Atacar">ATACAR</button>
+</div>
+<a href="index.html">voltar</a>
+<script>
+const x = document.getElementById('c').getContext('2d');
+const cv = x.canvas;
+// 8 bits = 256 cores: 3 de vermelho, 3 de verde e 2 de azul
+const C = Array.from({length: 256}, (_, i) => `rgb(${Math.round((i >> 5) * 255 / 7)},${Math.round((i >> 2 & 7) * 255 / 7)},${(i & 3) * 85})`);
+const rgb = (r, g, b) => r << 5 | g << 2 | b;
+
+// fonte 3x5: cada dígito octal é uma linha
+const F = {A:'25755',B:'65656',C:'34443',D:'65556',E:'74647',F:'74644',G:'34553',H:'55755',I:'72227',J:'11152',K:'55655',L:'44447',M:'57755',N:'65555',O:'25552',P:'65644',Q:'25563',R:'65655',S:'34216',T:'72222',U:'55557',V:'55552',W:'55775',X:'55255',Y:'55222',Z:'71247',
+'0':'75557','1':'26227','2':'71747','3':'71717','4':'55711','5':'74717','6':'74757','7':'71111','8':'75757','9':'75717',':':'02020',' ':'00000'};
+const P = {
+  k: rgb(0,0,0), w: rgb(7,7,3), r: rgb(6,1,0), R: rgb(4,0,0), o: rgb(7,4,0), y: rgb(7,6,0),
+  g: rgb(1,6,1), G: rgb(0,4,0), b: rgb(1,3,3), B: rgb(0,1,2), p: rgb(5,1,3), P: rgb(3,0,2),
+  s: rgb(7,5,2), m: rgb(5,3,1), M: rgb(3,2,0), c: rgb(5,5,2), C: rgb(3,3,1), a: rgb(2,6,3)
+};
+const SPR = {
+  heroi: [['..bbbb..','.bbbbbb.','.sksks..','.sssss..','BrrrrrB.','s.rrrr.s','..mmmm..','..M..M..'],
+          ['..bbbb..','.bbbbbb.','.sksks..','.sssss..','BrrrrrB.','s.rrrr.s','..mmmm..','.M....M.']],
+  geleia: [['........','........','..gggg..','.gwgggg.','ggkggkgg','gggggggg','gggggggg','.GGGGGG.'],
+           ['........','........','........','..gggg..','.gwgggg.','ggkggkgg','gggggggg','GGGGGGGG']],
+  morcego: [['........','p......p','pp.pp.pp','pppppppp','.pykkyp.','...pp...','........','........'],
+            ['........','........','...pp...','..pppp..','.pykkyp.','pppppppp','pP.pp.Pp','........']],
+  caveira: [['..wwww..','.wwwwww.','.wkwwkw.','.wwwwww.','..wkkw..','.cwwwwc.','..c..c..','..w..w..'],
+            ['..wwww..','.wwwwww.','.wkwwkw.','.wwwwww.','..wkkw..','.cwwwwc.','..c..c..','.w....w.']],
+  dragao: ['......rrrr......','.....ryrryr.....','.....rkrrkr.....','RR...rrrrrr...RR','RRR..rwkkwr..RRR','RRRR..rrrr..RRRR','RoRRRrrrrrrRRRoR','R.RRrrooyoorRR.R','..RrrroyyoorrR..','...rrrooyoorr...','...rrrroooorr...','....rrroyoorr...','....rrrrrrrr.r..','...rr.....rr.rr.','..yy.......yyr..','............rr..'],
+  coracao: ['........','.rr..rr.','rwrrrrrr','rrrrrrrr','.rrrrrr.','..rrrr..','...rr...','........']
+};
+
+const ULTIMO = 5;
+let estado = 'titulo', h, mapa, mobs, itens, fogos, andar, pontos, t = 0, trava = 0, recorde = 0, apertou = false;
+try { recorde = +localStorage.getItem('masmorra') || 0; } catch (e) {}
+
+function px(a, b, w = 1, h = 1, c = 0) { x.fillStyle = C[c]; x.fillRect(a | 0, b | 0, w, h); }
+function texto(s, cx, y, e = 1, c = P.w) {
+  const w = s.length * 4 * e - e, ini = (cx - w / 2) | 0;
+  px(ini - 2, y - 2, w + 4, 5 * e + 4, P.k);
+  [...s].forEach((ch, i) => [...F[ch]].forEach((linha, j) => {
+    for (let k = 0; k < 3; k++) if (+linha & (4 >> k)) px(ini + (i * 4 + k) * e, y + j * e, e, e, c);
+  }));
+}
+function sprite(m, ox, oy, vira, tinta, esc = 1) {
+  const w = m[0].length;
+  m.forEach((l, j) => [...l].forEach((ch, i) => { if (ch !== '.') px(Math.round(ox) + (vira ? w - 1 - i : i) * esc, Math.round(oy) + j * esc, esc, esc, tinta ?? P[ch]); }));
+}
+
+// sala de 16 x 14 blocos de 8; o painel ocupa os 16 pontos de cima
+const TOPO = 16;
+const solido = (a, b) => { const c = Math.floor(a / 8), l = Math.floor((b - TOPO) / 8); return c < 0 || c > 15 || l < 0 || l > 13 || mapa[l][c]; };
+const livre = (a, b) => !solido(a + 1, b + 2) && !solido(a + 6, b + 2) && !solido(a + 1, b + 7) && !solido(a + 6, b + 7);
+function anda(o, dx, dy, voa) {
+  const ok = (a, b) => voa ? a >= 8 && a <= 112 && b >= TOPO + 8 && b <= 112 : livre(a, b);
+  let parou = false;
+  if (ok(o.x + dx, o.y)) o.x += dx; else parou = true;
+  if (ok(o.x, o.y + dy)) o.y += dy; else parou = true;
+  return parou;
+}
+
+function carrega(n) {
+  andar = n; itens = []; fogos = []; mobs = [];
+  mapa = Array.from({length: 14}, (_, l) => Array.from({length: 16}, (_, c) => +(l === 0 || l === 13 || c === 0 || c === 15)));
+  if (n < ULTIMO) {
+    // blocos separados por corredores, então nada fica preso
+    for (const l of [3, 6, 9]) for (const c of [3, 6, 9, 12]) if (Math.random() < .25 + n * .08)
+      for (const [a, b] of [[0,0],[1,0],[0,1],[1,1]]) mapa[l + b][c + a] = 1;
+    const tipos = ['geleia', 'morcego', 'caveira'];
+    for (let i = 0; i < 2 + n; i++) {
+      const tipo = tipos[i % Math.min(n, 3)];
+      let m;
+      do m = {tipo, x: 8 + Math.random() * 104, y: 24 + Math.random() * 60}; while (!livre(m.x, m.y));
+      Object.assign(m, {vida: tipo === 'caveira' ? 3 : tipo === 'geleia' ? 2 : 1, dor: 0, fase: Math.random() * 100, w: 8});
+      mobs.push(m);
+    }
+  } else mobs.push({tipo: 'dragao', x: 56, y: 32, vida: 24, dor: 0, fase: 0, w: 16});
+  Object.assign(h, {x: 60, y: 110, dx: 0, dy: -1, golpe: 0, invul: 90});
+}
+function comeca() { h = {vida: 5}; pontos = 0; estado = 'jogo'; carrega(1); }
+function acaba(como) {
+  estado = como; trava = t + 60;
+  if (pontos > recorde) { recorde = pontos; try { localStorage.setItem('masmorra', recorde); } catch (e) {} }
+}
+
+const teclas = {};
+const tentaComecar = () => { if (estado !== 'jogo' && t > trava) { comeca(); return true; } return false; };
+function aperta(k) {
+  teclas[k] = true;
+  if ((k === ' ' || k === 'enter') && !tentaComecar()) apertou = true;
+}
+addEventListener('keydown', e => {
+  if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+  if (!e.repeat) aperta(e.key.toLowerCase());
+});
+addEventListener('keyup', e => teclas[e.key.toLowerCase()] = false);
+addEventListener('blur', () => { for (const k in teclas) teclas[k] = false; });
+cv.addEventListener('pointerdown', tentaComecar);
+document.querySelectorAll('.botoes button').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); aperta(k); });
+  for (const fim of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(fim, () => teclas[k] = false);
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+const meio = o => [o.x + o.w / 2, o.y + o.w / 2];
+function fere() {
+  if (h.invul) return;
+  h.vida--; h.invul = 60;
+  if (h.vida <= 0) acaba('fim');
+}
+function atualiza() {
+  t++;
+  if (estado !== 'jogo') return;
+  const dx = !!(teclas.arrowright || teclas.d) - !!(teclas.arrowleft || teclas.a);
+  const dy = !!(teclas.arrowdown || teclas.s) - !!(teclas.arrowup || teclas.w);
+  if (h.invul) h.invul--;
+  if (apertou && !h.golpe) h.golpe = 18;
+  apertou = false;
+  if (h.golpe) h.golpe--;
+  if (dx || dy) {
+    if (!h.golpe) { h.dx = dx; h.dy = dx ? 0 : dy; }
+    const v = dx && dy ? .6 : .85;
+    if (anda(h, dx * v, dy * v) && !(dx && dy)) for (let d = 1; d <= 4; d++) {
+      const lado = [-d, d].find(q => dx ? livre(h.x + dx, h.y + q) : livre(h.x + q, h.y + dy));
+      if (lado) { anda(h, dx ? 0 : Math.sign(lado) * v, dx ? Math.sign(lado) * v : 0); break; }
+    }
+  }
+  const espada = h.golpe > 8 ? [h.x + 4 + h.dx * 8, h.y + 4 + h.dy * 8] : null;
+
+  mobs.forEach(m => {
+    if (m.dor) m.dor--;
+    const [mx, my] = meio(m), ax = h.x + 4 - mx, ay = h.y + 4 - my, d = Math.hypot(ax, ay) || 1;
+    if (espada && !m.dor && Math.abs(espada[0] - mx) < m.w / 2 + 5 && Math.abs(espada[1] - my) < m.w / 2 + 5) {
+      m.vida--; m.dor = 24;
+      if (m.tipo !== 'dragao') for (let i = 0; i < 6; i++) anda(m, h.dx * 2, h.dy * 2, m.tipo === 'morcego');
+    }
+    if (m.dor > 12) return;
+    if (m.tipo === 'geleia') { if ((t + m.fase | 0) % 50 < 28) anda(m, ax / d * .4, ay / d * .4); }
+    else if (m.tipo === 'morcego') anda(m, ax / d * .3 + Math.sin((t + m.fase) / 17) * .6, ay / d * .3 + Math.cos((t + m.fase) / 23) * .6, true);
+    else if (m.tipo === 'caveira') { if (anda(m, ax / d * .42, ay / d * .42)) anda(m, ay / d * .42, -ax / d * .42); }
+    else {
+      m.x = 56 + Math.sin(t / 90) * 44; m.y = 34 + Math.sin(t / 47) * 10;
+      const furia = m.vida <= 12;
+      if (t % (furia ? 70 : 100) === 0) for (const desvio of furia ? [-.5, 0, .5] : [-.25, .25]) {
+        const ang = Math.atan2(ay, ax) + desvio;
+        fogos.push({x: mx, y: my, dx: Math.cos(ang), dy: Math.sin(ang)});
+      }
+    }
+    if (Math.abs(ax) < m.w / 2 + 2 && Math.abs(ay) < m.w / 2 + 2) fere();
+  });
+  mobs = mobs.filter(m => {
+    if (m.vida > 0) return true;
+    pontos += m.tipo === 'dragao' ? 500 : m.tipo === 'caveira' ? 30 : 15;
+    if (m.tipo !== 'dragao' && Math.random() < .25) itens.push({x: m.x, y: m.y});
+    return false;
+  });
+  fogos.forEach(f => {
+    f.x += f.dx; f.y += f.dy;
+    if (Math.hypot(f.x - h.x - 4, f.y - h.y - 4) < 5) { f.fora = true; fere(); }
+  });
+  fogos = fogos.filter(f => !f.fora && f.x > 8 && f.x < 120 && f.y > 24 && f.y < 120);
+  itens = itens.filter(i => {
+    if (Math.abs(i.x - h.x) > 6 || Math.abs(i.y - h.y) > 6 || h.vida >= 5) return true;
+    h.vida++; return false;
+  });
+
+  if (estado !== 'jogo' || mobs.length) return;
+  if (andar === ULTIMO) { pontos += h.vida * 100; acaba('venceu'); }
+  else if (Math.abs(h.x - 60) < 6 && h.y < 30) { h.vida = Math.min(5, h.vida + 1); carrega(andar + 1); }
+}
+
+function sala() {
+  for (let l = 0; l < 14; l++) for (let c = 0; c < 16; c++) {
+    const a = c * 8, b = TOPO + l * 8, s = (c * 7 + l * 13 + andar * 5) % 11;
+    if (mapa[l][c]) {
+      px(a, b, 8, 8, rgb(3, 2, 1)); px(a, b, 8, 1, rgb(5, 4, 2)); px(a, b + 3, 8, 1, rgb(1, 1, 0)); px(a, b + 7, 8, 1, rgb(1, 1, 0));
+      px(a + (l % 2 ? 2 : 5), b + 1, 1, 2, rgb(1, 1, 0)); px(a + (l % 2 ? 6 : 1), b + 4, 1, 3, rgb(1, 1, 0));
+    } else {
+      px(a, b, 8, 8, rgb(1, 1, 1)); px(a, b, 8, 1, rgb(1, 2, 1)); px(a, b, 1, 8, rgb(1, 2, 1));
+      if (s < 3) px(a + 2 + s, b + 3 + s, 2, 1, rgb(2, 2, 1));
+    }
+  }
+  for (const a of [18, 106]) { // tochas
+    px(a + 1, 19, 2, 4, P.M); px(a, 16 + ((t >> 3) + a & 1), 4, 3, P.o); px(a + 1, 17, 2, 2, P.y);
+  }
+}
+
+function desenha() {
+  if (estado === 'titulo') {
+    px(0, 0, 128, 128, P.k);
+    for (let l = 0; l < 16; l++) for (const c of [0, 15]) { px(c * 8, l * 8, 8, 7, rgb(3, 2, 1)); px(c * 8, l * 8, 8, 1, rgb(5, 4, 2)); }
+    texto('MASMORRA', 64, 8, 3, P.y);
+    sprite(SPR.heroi[(t >> 4) & 1], 28, 40, false, null, 2); sprite(SPR.dragao, 68, 32 + ((t >> 5) & 1), false, null, 2);
+    texto('DERROTE TODOS', 64, 70, 1, P.a);
+    texto('SUBA PELA ESCADA', 64, 80, 1, P.c);
+    texto('SETAS E ESPACO', 64, 94);
+    if ((t >> 5) & 1) texto('ENTER OU TOQUE', 64, 112, 1, P.o);
+    return;
+  }
+  sala();
+  if (andar < ULTIMO) { // escada
+    px(58, TOPO, 12, 8, P.k);
+    if (mobs.length) for (let i = 0; i < 4; i++) px(59 + i * 3, TOPO, 1, 8, rgb(4, 4, 2));
+    else for (let i = 0; i < 4; i++) px(59 + i, TOPO + i * 2, 10 - i * 2, 1, (t >> 3) & 1 ? P.y : P.c);
+  }
+  itens.forEach(i => sprite(SPR.coracao, i.x, i.y));
+  mobs.forEach(m => {
+    const tinta = m.dor > 14 && (t >> 1) & 1 ? P.w : null;
+    if (m.tipo === 'dragao') { sprite(SPR.dragao, m.x, m.y, false, tinta); px(32, 19, 64, 3, P.k); px(32, 20, m.vida * 64 / 24, 1, P.r); }
+    else sprite(SPR[m.tipo][((t + m.fase) >> 4) & 1], m.x, m.y, m.x > h.x, tinta);
+  });
+  if (estado === 'jogo' && (!h.invul || (t >> 2) & 1)) {
+    const andando = ['arrowleft','arrowright','arrowup','arrowdown','a','d','w','s'].some(k => teclas[k]);
+    sprite(SPR.heroi[andando ? (t >> 3) & 1 : 0], h.x, h.y, h.dx < 0);
+    if (h.golpe > 8) {
+      const a = h.x + 4 + h.dx * 4, b = h.y + 4 + h.dy * 4;
+      for (let i = 0; i < 7; i++) px(a + h.dx * i - (h.dy ? 1 : 0), b + h.dy * i - (h.dx ? 1 : 0), h.dy ? 2 : 1, h.dx ? 2 : 1, i < 2 ? P.m : rgb(6, 7, 3));
+    }
+  }
+  fogos.forEach(f => { px(f.x - 2, f.y - 2, 4, 4, P.r); px(f.x - 1, f.y - 1, 2, 2, (t >> 2) & 1 ? P.y : P.o); });
+
+  px(0, 0, 128, TOPO, P.k);
+  for (let i = 0; i < 5; i++) sprite(SPR.coracao, 1 + i * 9, 3, false, i < h.vida ? null : rgb(2, 1, 1));
+  texto('ANDAR ' + andar, 68, 5, 1, P.a);
+  texto('PONTOS ' + pontos, 106, 5, 1, P.y);
+  if (estado !== 'jogo') {
+    texto(estado === 'venceu' ? 'VITORIA' : 'FIM', 64, 40, 4, estado === 'venceu' ? P.y : P.r);
+    texto('PONTOS ' + pontos, 64, 70, 1, P.c);
+    texto('MAX ' + recorde, 64, 80, 1, P.a);
+    if (t > trava) texto('ENTER OU TOQUE', 64, 96);
+  }
+}
+
+let antes = performance.now(), sobra = 0;
+function loop(agora) {
+  sobra += Math.min(agora - antes, 100); antes = agora;
+  while (sobra >= 1000 / 60) { atualiza(); sobra -= 1000 / 60; }
+  desenha();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

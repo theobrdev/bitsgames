@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruínas</title>
+<meta name="claude:search" content="Ruínas, jogo de plataforma de 4 bits em 16 cores com três fases. O jogador pula entre plataformas, pega joias, pisa nos monstrinhos e sai pela porta.">
+<style>
+html,body{margin:0;min-height:100%;background:#000;color:#5ff;font-family:monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:8px 0;min-height:100vh;box-sizing:border-box;user-select:none}
+canvas{width:min(94vw,74vh);height:min(94vw,74vh);image-rendering:pixelated;border:2px solid #5ff;touch-action:none}
+a{color:#5ff}
+.botoes{display:flex;gap:12px;touch-action:none}
+.botoes button{font:22px monospace;width:76px;height:56px;background:#000;color:#5ff;border:2px solid #5ff;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="128" height="128" aria-label="Jogo Ruínas"></canvas>
+<div class="botoes">
+<button data-k="arrowleft" aria-label="Esquerda">&larr;</button>
+<button data-k="arrowright" aria-label="Direita">&rarr;</button>
+<button data-k=" " aria-label="Pular">PULO</button>
+</div>
+<a href="index.html">voltar</a>
+<script>
+const x = document.getElementById('c').getContext('2d');
+const cv = x.canvas;
+// 4 bits = 16 cores (paleta EGA)
+const C = ['#000','#00a','#0a0','#0aa','#a00','#a0a','#a50','#aaa','#555','#55f','#5f5','#5ff','#f55','#f5f','#ff5','#fff'];
+
+// fonte 3x5: cada dígito octal é uma linha
+const F = {A:'25755',B:'65656',C:'34443',D:'65556',E:'74647',F:'74644',G:'34553',H:'55755',I:'72227',J:'11152',K:'55655',L:'44447',M:'57755',N:'65555',O:'25552',P:'65644',Q:'25563',R:'65655',S:'34216',T:'72222',U:'55557',V:'55552',W:'55775',X:'55255',Y:'55222',Z:'71247',
+'0':'75557','1':'26227','2':'71747','3':'71717','4':'55711','5':'74717','6':'74757','7':'71111','8':'75757','9':'75717',':':'02020',' ':'00000'};
+// cada dígito hexadecimal é uma das 16 cores e ponto é transparente
+const SPR = {
+  eu: [['..6666..','.666666.','..ee0e..','..eeee..','.cccccc.','e.cccc.e','..1111..','..6..6..'],
+       ['..6666..','.666666.','..ee0e..','..eeee..','.cccccc.','.ecccce.','..1111..','.66..66.']],
+  bicho: [['........','........','..dddd..','.dddddd.','ddfddfdd','dd0dd0dd','dddddddd','d5d55d5d'],
+          ['........','........','........','..dddd..','.dfddfd.','dd0dd0dd','dddddddd','5dd55dd5']],
+  joia: ['........','..bbbb..','.bfbbbb.','bfbbbbb3','.bbbbb3.','..bbb3..','...b3...','........'],
+  porta: ['.666666.','66e66e66','66e66e66','66e66e66','66e66ee6','66e66e66','66e66e66','66e66e66'],
+  fechada: ['.ffffff.','fccccccf','fc4cc4cf','fccccccf','fcceeccf','fcceeccf','fc4cc4cf','fccccccf']
+};
+
+// plataformas: [linha, coluna, largura]; joias e porta: [coluna, linha]; bichos: índice da plataforma
+const FASES = [
+  {plats: [[15,0,16],[12,8,6],[9,3,6],[6,8,5]], joias: [[12,11],[4,8],[11,5]], bichos: [2], porta: [2,14]},
+  {plats: [[15,0,16],[12,1,4],[12,11,4],[9,5,6],[6,0,5],[6,11,5],[3,5,6]], joias: [[13,11],[1,5],[14,5],[8,2]], bichos: [0,3,5], porta: [14,14]},
+  {plats: [[15,0,16],[12,10,5],[9,4,5],[9,13,3],[6,8,5],[3,2,5],[3,13,3]], joias: [[14,11],[15,8],[10,5],[3,2],[14,2]], bichos: [0,1,2,4], porta: [1,14]}
+];
+
+let estado = 'titulo', fase, p, bichos, joias, vidas, pontos, t = 0, trava = 0, recorde = 0, invul, pulava;
+try { recorde = +localStorage.getItem('ruinas') || 0; } catch (e) {}
+
+function px(a, b, w = 1, h = 1, c = 0) { x.fillStyle = C[c]; x.fillRect(a | 0, b | 0, w, h); }
+function texto(s, cx, y, e = 1, c = 15) {
+  const w = s.length * 4 * e - e, ini = (cx - w / 2) | 0;
+  px(ini - 2, y - 2, w + 4, 5 * e + 4, 0);
+  [...s].forEach((ch, i) => [...F[ch]].forEach((linha, j) => {
+    for (let k = 0; k < 3; k++) if (+linha & (4 >> k)) px(ini + (i * 4 + k) * e, y + j * e, e, e, c);
+  }));
+}
+function sprite(m, ox, oy, vira) {
+  m.forEach((l, j) => [...l].forEach((ch, i) => { if (ch !== '.') px(Math.round(ox) + (vira ? 7 - i : i), Math.round(oy) + j, 1, 1, parseInt(ch, 16)); }));
+}
+
+// p.x, p.y é o canto superior esquerdo de um quadrado 8x8
+const nasce = () => { p = {x: fase === 1 ? 60 : 24, y: 112, vy: 0, chao: true, vira: false}; invul = 90; };
+function carrega(n) {
+  fase = n; const f = FASES[n];
+  joias = f.joias.map(([c, l]) => ({x: c * 8, y: l * 8}));
+  bichos = f.bichos.map(i => {
+    const [l, c, w] = f.plats[i];
+    const min = c * 8, max = (c + w) * 8 - 8;
+    return {x: i ? (min + max) / 2 : 90, y: l * 8 - 8, min, max, dir: 1, v: .3 + n * .1};
+  });
+  nasce();
+}
+function comeca() { vidas = 3; pontos = 0; estado = 'jogo'; carrega(0); }
+function acaba(como) {
+  estado = como; trava = t + 45;
+  if (pontos > recorde) { recorde = pontos; try { localStorage.setItem('ruinas', recorde); } catch (e) {} }
+}
+
+const teclas = {};
+const tentaComecar = () => { if (estado !== 'jogo' && t > trava) comeca(); };
+addEventListener('keydown', e => {
+  if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+  teclas[e.key.toLowerCase()] = true;
+  if (e.key === ' ' || e.key === 'Enter') tentaComecar();
+});
+addEventListener('keyup', e => teclas[e.key.toLowerCase()] = false);
+addEventListener('blur', () => { for (const k in teclas) teclas[k] = false; });
+cv.addEventListener('pointerdown', tentaComecar);
+document.querySelectorAll('.botoes button').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); teclas[k] = true; tentaComecar(); });
+  for (const fim of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(fim, () => teclas[k] = false);
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+const encosta = (a, b) => Math.abs(a.x - b.x) < 6 && Math.abs(a.y - b.y) < 6;
+function atualiza() {
+  t++;
+  if (estado !== 'jogo') return;
+  const f = FASES[fase];
+  const dx = !!(teclas.arrowright || teclas.d) - !!(teclas.arrowleft || teclas.a);
+  const pula = !!(teclas[' '] || teclas.arrowup || teclas.w);
+  p.x = Math.max(0, Math.min(120, p.x + dx));
+  if (dx) p.vira = dx < 0;
+  if (pula && !pulava && p.chao) p.vy = -2.65;
+  pulava = pula;
+  const antesY = p.y;
+  p.vy = Math.min(3, p.vy + .12);
+  p.y += p.vy; p.chao = false;
+  // só pousa por cima: dá para pular atravessando por baixo
+  if (p.vy >= 0) for (const [l, c, w] of f.plats) {
+    const topo = l * 8 - 8;
+    if (antesY <= topo && p.y >= topo && p.x + 6 > c * 8 && p.x + 2 < (c + w) * 8) { p.y = topo; p.vy = 0; p.chao = true; }
+  }
+  if (invul) invul--;
+
+  joias = joias.filter(j => { if (!encosta(p, j)) return true; pontos += 10; return false; });
+  bichos = bichos.filter(b => {
+    b.x += b.dir * b.v;
+    if (b.x <= b.min) b.dir = 1;
+    if (b.x >= b.max) b.dir = -1;
+    if (!encosta(p, b)) return true;
+    if (p.vy > 0 && antesY < b.y - 2) { p.vy = -2; pontos += 5; return false; }
+    if (!invul) { vidas--; if (vidas > 0) nasce(); else acaba('fim'); }
+    return true;
+  });
+
+  if (estado === 'jogo' && !joias.length && encosta(p, {x: f.porta[0] * 8, y: f.porta[1] * 8})) {
+    pontos += 20;
+    if (fase + 1 < FASES.length) carrega(fase + 1);
+    else { pontos += vidas * 25; acaba('venceu'); }
+  }
+}
+
+function cenario() {
+  px(0, 0, 128, 128, 1);
+  for (let i = 0; i < 24; i++) px((i * i * 37 + i * 11) % 128, (i * i * 13 + i * 47) % 70 + 12, 1, 1, i % 3 ? 9 : 15);
+  if (estado === 'titulo') return morros();
+  px(96, 24, 10, 10, 14); px(94, 26, 14, 6, 14); px(100, 26, 8, 6, 1);
+  morros();
+}
+function morros() {
+  for (let i = 0; i < 128; i++) { const h = 30 + Math.round(Math.sin(i / 17) * 9 + Math.sin(i / 7) * 3); px(i, 128 - h, 1, h, 8); }
+}
+function desenha() {
+  const q = (t >> 3) & 1;
+  cenario();
+  if (estado === 'titulo') {
+    texto('RUINAS', 64, 16, 3, 14);
+    sprite(SPR.eu[q], 36, 44); sprite(SPR.joia, 60, 44); sprite(SPR.bicho[(t >> 4) & 1], 84, 44);
+    texto('PEGUE TODAS AS JOIAS', 64, 62, 1, 11);
+    texto('PISE NOS BICHOS', 64, 72, 1, 13);
+    texto('SAIA PELA PORTA', 64, 82, 1, 10);
+    texto('SETAS E ESPACO', 64, 96);
+    if ((t >> 5) & 1) texto('ENTER OU TOQUE', 64, 112, 1, 14);
+    return;
+  }
+  const f = FASES[fase];
+  for (const [l, c, w] of f.plats) for (let i = c; i < c + w; i++) {
+    px(i * 8, l * 8, 8, 8, 6); px(i * 8, l * 8, 8, 2, 10); px(i * 8, l * 8 + 2, 8, 1, 2);
+    px(i * 8 + 1, l * 8 + 4, 2, 1, 4); px(i * 8 + 5, l * 8 + 6, 2, 1, 14);
+  }
+  sprite(joias.length ? SPR.fechada : SPR.porta, f.porta[0] * 8, f.porta[1] * 8);
+  joias.forEach(j => sprite(SPR.joia, j.x, j.y + (((t >> 4) + j.x) & 1)));
+  bichos.forEach(b => sprite(SPR.bicho[(t >> 4) & 1], b.x, b.y));
+  if (estado === 'jogo' && (!invul || (t >> 2) & 1)) sprite(SPR.eu[p.chao ? ((p.x >> 2) & 1) : 1], p.x, p.y, p.vira);
+
+  texto('PONTOS:' + pontos, 24, 3);
+  texto('FASE:' + (fase + 1), 68, 3, 1, 11);
+  texto('VIDAS:' + Math.max(0, vidas), 108, 3, 1, 12);
+  if (estado !== 'jogo') {
+    texto(estado === 'venceu' ? 'VENCEU' : 'FIM', 64, 44, 3, estado === 'venceu' ? 10 : 12);
+    texto('PONTOS: ' + pontos, 64, 68, 1, 14);
+    texto('MAX: ' + recorde, 64, 78, 1, 11);
+    if (t > trava) texto('ENTER OU TOQUE', 64, 92);
+  }
+}
+
+let antes = performance.now(), sobra = 0;
+function loop(agora) {
+  sobra += Math.min(agora - antes, 100); antes = agora;
+  while (sobra >= 1000 / 60) { atualiza(); sobra -= 1000 / 60; }
+  desenha();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
